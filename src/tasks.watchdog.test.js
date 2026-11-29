@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createTaskManager } from "./tasks.js";
-import { trackManager, makeManager, fakeChild, baseTask, DEFAULT_SUMMARY_MODEL, FINAL_ANSWER, STATUS_DONE_RE, QUOTA_ERROR, mkdtempTracked } from "./tasks.test-helpers.js";
+import { trackManager, makeManager, fakeChild, baseTask, DEFAULT_SUMMARY_MODEL, FINAL_ANSWER, STATUS_DONE_RE, QUOTA_ERROR, mkdtempTracked, readPersisted } from "./tasks.test-helpers.js";
 
 const STATUS_DONE_TEXT = "Status: DONE";
 const STDERR_NOISE_LINE = "stderr noise\n";
@@ -423,7 +423,7 @@ describe("no-output watchdog", () => {
     await new Promise((r) => setTimeout(r, 60));
     assert.ok(killed.some((k) => k.signal === "SIGTERM"), "watchdog must SIGTERM the stuck child's process group");
     mgr.flushPersist();
-    assert.equal(JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"))[0].failureReason, "no_output_timeout_dead_spawn");
+    assert.equal(readPersisted(mgr)[0].failureReason, "no_output_timeout_dead_spawn");
 
     child.emit("exit", null, "SIGTERM");
     const s = mgr.status(dispatched.id);

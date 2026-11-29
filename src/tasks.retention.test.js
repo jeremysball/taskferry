@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createTaskManager, sweepOrphanedOutputDirsFor } from "./tasks.js";
 import { trackManager, fakeChild, AXI_TASKS_TEST_DIR, TASKS_STATE_FILE, mkdtempTracked } from "./tasks.test-helpers.js";
+import { readDurableTasks } from "./tasks.test-helpers.js";
 
 const DAY = 86_400_000;
 
@@ -30,7 +31,7 @@ function seed(stateDir, tasks) {
  * @param {string} stateDir
  */
 function readStore(stateDir) {
-  return JSON.parse(fs.readFileSync(path.join(stateDir, TASKS_STATE_FILE), "utf8"));
+  return readDurableTasks(stateDir);
 }
 
 /**

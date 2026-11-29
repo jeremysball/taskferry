@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { makeManager, fakeChild, baseTask, LUNA_MODEL, mkdtempTracked } from "./tasks.test-helpers.js";
+import { makeManager, fakeChild, baseTask, LUNA_MODEL, mkdtempTracked, readDurableTasks } from "./tasks.test-helpers.js";
 
 const RESUME_SESSION = "ses_resume_abc";
 const LIVE_TASK = "oc_live";
@@ -120,7 +120,7 @@ describe("daemon restart non-git overlay retention", () => {
     });
     const status = mgr.status(LIVE_TASK);
     assert.equal(status.changesetStatus, "pending");
-    const persisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const persisted = readDurableTasks(mgr.paths.STATE_DIR);
     assert.equal(persisted[0].pid, 12345);
     assert.equal(persisted[0].changesetStatus, "pending");
     await assert.rejects(() => mgr.reject(LIVE_TASK), /process.*alive/i);
@@ -264,7 +264,7 @@ describe("daemon restart auto-resume", () => {
       roBind: ["/extra/ro"],
     });
     mgr.flushPersist();
-    const persisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const persisted = readDurableTasks(mgr.paths.STATE_DIR);
     const record = persisted.find((t) => t.id === dispatched.id);
     assert.equal(record.resumeEnv.FROZEN_AT_DISPATCH, "1", "caller env must be persisted for restart resume");
     assert.equal(record.resumeNoSandbox, true);
@@ -340,7 +340,7 @@ describe("dispatch persists per-dispatch bind lists for restart resume", () => {
       const withEmpty = mgr.dispatch({ prompt: "hi", directory: os.tmpdir(), noSandbox: true, noOverlay: true, [option]: [] });
       const withoutBind = mgr.dispatch({ prompt: "hi", directory: os.tmpdir(), noSandbox: true, noOverlay: true });
       mgr.flushPersist();
-      const persisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+      const persisted = readDurableTasks(mgr.paths.STATE_DIR);
       const emptyRecord = persisted.find((t) => t.id === withEmpty.id);
       const unsetRecord = persisted.find((t) => t.id === withoutBind.id);
       assert.deepEqual(emptyRecord[persistedAs], [], "an explicit empty list must persist as [] (not be dropped as 'unset')");

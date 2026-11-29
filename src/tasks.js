@@ -32,6 +32,7 @@ import { DEFAULT_TASK_RETENTION_DAYS, MS_PER_DAY, archiveEvictedTasks, partition
 import { DEFAULT_UV_LEGACY_SWEEP_AGE_DAYS, LEGACY_UV_DIR_ENTRY, UV_DIR_BUCKETS, prepareUvDirs, uvDirNamespace, uvDirRootsFor } from "./uv-dirs.js";
 import { DEFAULT_MEMORY_ADMISSION_PERCENT, MEMORY_ADMISSION_POLL_MS, readMemoryUsage } from "./memory.js";
 import { DEFAULT_OVERLAY_MIN_FREE_BYTES, OVERLAY_SPACE_LOW, assertOverlaySpace, checkOverlaySpace } from "./overlay-space.js";
+import { openTaskStore } from "./task-store.js";
 
 export { DEFAULT_UV_LEGACY_SWEEP_AGE_DAYS, UV_DIR_BUCKETS, uvDirNamespace, uvDirPath, uvDirRootsFor } from "./uv-dirs.js";
 
@@ -3601,24 +3602,15 @@ function parseNumstatLine(line) {
 // sharing process-wide state with every other test or the real server.
 
 /**
- * Loads the persisted task records from TASKS_FILE into the manager's live
- * `tasks` map at boot, normalizing each record in place. Extracted out of
- * `createTaskManager`'s `loadPersisted` closure. `setStateLoadError` writes
- * back to the factory's `stateLoadError` binding on a non-ENOENT read
- * failure, matching the original behavior of keeping a broken store from
- * killing the daemon but making every subsequent state-dependent call fail
- * loudly.
- * @param {{TASKS_FILE: string, overlayTmpRoot: string, tasks: Map<string, Task>, taskEvents: {emitState: (task: Task, previousStatus?: string) => void}, setStateLoadError: (err: Error) => void}} ctx
+ * Opens the durable task store and loads its records.
+ * @param {{TASKS_FILE: string, overlayTmpRoot: string, tasks: Map<string, Task>, taskEvents: {emitState: (task: Task, previousStatus?: string) => void}, state: ReturnType<typeof initManagerState>}} ctx
  */
 function loadPersistedTasks(ctx) {
   try {
-    const raw = fs.readFileSync(ctx.TASKS_FILE, "utf8");
-    /** @type {Task[]} */
-    const persisted = JSON.parse(raw);
-    for (const t of persisted) loadPersistedTask(ctx, t);
-    fs.chmodSync(ctx.TASKS_FILE, 0o600);
+    ctx.state.taskStore = openTaskStore(path.dirname(ctx.TASKS_FILE));
+    for (const task of ctx.state.taskStore.load()) loadPersistedTask(ctx, /** @type {Task} */ (task));
   } catch (err) {
-    if (errCode(err) !== "ENOENT") ctx.setStateLoadError(/** @type {Error} */ (err));
+    ctx.state.stateLoadError = /** @type {Error} */ (err);
   }
 }
 
@@ -3704,9 +3696,10 @@ function applyTaskRetention(ctx, options = {}) {
   if (dryRun || evictable.length === 0) return summary;
   const archivePath = archiveEvictedTasks(ctx.opts.stateDir, evictable);
   if (archivePath !== undefined) summary.archivePath = archivePath;
-  evictTasksFromStore(ctx, evictable);
-  ctx.state.persistDirty = true;
   flushPersistRecords({ TASKS_FILE: ctx.paths.TASKS_FILE, stateDir: ctx.opts.stateDir, tasks: ctx.maps.tasks, state: ctx.state });
+  if (!ctx.state.taskStore) throw new Error("task state store is unavailable");
+  ctx.state.taskStore.saveMany([], evictable.map((task) => task.id));
+  evictTasksFromStore(ctx, evictable);
   return summary;
 }
 
@@ -4076,37 +4069,6 @@ function collectOverlayTmpRoots(tasks, overlayTmpRoot) {
     if (task.overlayDirs?.tmpRoot) tmpRoots.add(task.overlayDirs.tmpRoot);
   }
   return tmpRoots;
-}
-
-/**
- * Reads the current on-disk task records into a lightweight map so a sweep
- * that is about to delete state can double-check the task's id against the
- * persisted store rather than trusting a possibly-stale in-memory snapshot
- * (taskferry#515). A stale daemon that booted before newer tasks existed
- * has no in-memory record of them, and a disk re-read is the only way it
- * can tell a genuinely orphaned overlay from a live task's working state.
- * Returns an empty map on any read/parse failure -- including ENOENT, where
- * there is no persisted state to protect at all.
- * @param {string|undefined} tasksFile
- * @returns {Map<string, Record<string, any>>}
- */
-function readPersistedTasks(tasksFile) {
-  if (!tasksFile) return new Map();
-  try {
-    const raw = fs.readFileSync(tasksFile, "utf8");
-    /** @type {unknown} */
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Map();
-    const byId = new Map();
-    for (const record of parsed) {
-      if (record && typeof record === "object" && typeof /** @type {Record<string, unknown>} */ (record).id === "string") {
-        byId.set(/** @type {string} */ (/** @type {Record<string, unknown>} */ (record).id), /** @type {Record<string, any>} */ (record));
-      }
-    }
-    return byId;
-  } catch {
-    return new Map();
-  }
 }
 
 /**
@@ -5534,6 +5496,10 @@ function initManagerState(opts) {
     activitySummarySubscriptions: 0,
     /** @type {Error|null} */
     stateLoadError: null,
+    /** @type {ReturnType<typeof openTaskStore>|null} */
+    taskStore: null,
+    /** @type {Set<string>} */
+    dirtyTaskIds: new Set(),
     // Snapshot of the on-disk task records taken at boot, before the orphan
     // sweeps run. The sweeps are about to delete state, so they re-check a
     // candidate id against this disk picture rather than trusting the
@@ -6122,6 +6088,8 @@ function buildTaskManagerApi(ctx) {
       for (const shared of ctx.maps.pendingDrains.values()) shared.forceSettle?.();
       flushPersistRecords({ TASKS_FILE: ctx.paths.TASKS_FILE, stateDir: ctx.opts.stateDir, tasks: ctx.maps.tasks, state: ctx.state });
       ctx.state.envFileWatcher?.close();
+      ctx.state.taskStore?.close();
+      ctx.state.taskStore = null;
     },
     flushPersist: () => flushPersistRecords({ TASKS_FILE: ctx.paths.TASKS_FILE, stateDir: ctx.opts.stateDir, tasks: ctx.maps.tasks, state: ctx.state }),
   };
@@ -6139,18 +6107,15 @@ function bootstrapManagerContext(ctx) {
     overlayTmpRoot: ctx.opts.overlayTmpRoot,
     tasks: ctx.maps.tasks,
     taskEvents: ctx.events.taskEvents,
-    setStateLoadError: (err) => { ctx.state.stateLoadError = err; },
+    state: ctx.state,
   });
-  // A second read of tasks.json for the sweeps' disk guard, taken *now* so
-  // it is as close to the deletions as a boot-time snapshot can be. This is
-  // cheap (one read of the state file) and gives the sweeps a record of
-  // what a *different* daemon might have written to disk before this one
-  // claimed the state -- the in-memory map only knows this daemon's load.
-  // An absent store degrades to an empty map, so the disk check adds no
-  // protection beyond the in-memory map. An unreadable one (stateLoadError) leaves the
-  // in-memory map empty too, so every record-guarded sweep below takes
-  // `failClosed` and skips rather than reading every entry as an orphan.
-  ctx.state.persistedTasks = readPersistedTasks(ctx.paths.TASKS_FILE);
+  if (ctx.state.taskStore && !ctx.state.stateLoadError) {
+    try {
+      ctx.state.persistedTasks = ctx.state.taskStore.snapshot();
+    } catch (err) {
+      ctx.state.stateLoadError = /** @type {Error} */ (err);
+    }
+  }
   // Auto-resume running/queued tasks that survived a daemon restart.
   // Must run before sweepOrphanedOverlays() so the resume handler can
   // decide per-task whether to keep (resumed) or release (lost) the
@@ -7109,35 +7074,30 @@ const PERSIST_DEBOUNCE_MS = 250;
  * the dirty/timer flags live on `ctx.state` (per-manager-instance, not a
  * plain closure `let`) so two managers constructed in the same process
  * (e.g. in tests) don't share persistence state.
- * @param {{TASKS_FILE: string, stateDir: string, tasks: Map<string, Task>, state: {persistDirty: boolean, persistTimer: NodeJS.Timeout|null}}} ctx
+ * @param {{TASKS_FILE: string, stateDir: string, tasks: Map<string, Task>, state: ReturnType<typeof initManagerState>}} ctx
  */
 function flushPersistRecords(ctx) {
   if (!ctx.state.persistDirty) return;
-  ctx.state.persistDirty = false;
+  if (!ctx.state.taskStore) throw new Error("task state store is unavailable");
   if (ctx.state.persistTimer != null) {
     clearTimeout(ctx.state.persistTimer);
     ctx.state.persistTimer = null;
   }
-  const all = Array.from(ctx.tasks.values());
-  const temporary = path.join(ctx.stateDir, `.tasks-${randomUUID()}.json`);
-  // Throwing from a `finally` would mask a real error from the try block
-  // above (e.g. a full disk on writeFileSync) with an unrelated cleanup
-  // failure. Defer the cleanup error and only surface it once the try
-  // block itself has succeeded.
-  /** @type {unknown} */
-  let cleanupError;
-  try {
-    fs.writeFileSync(temporary, JSON.stringify(all, null, 2), { mode: 0o600 });
-    fs.renameSync(temporary, ctx.TASKS_FILE);
-    fs.chmodSync(ctx.TASKS_FILE, 0o600);
-  } finally {
-    try {
-      fs.unlinkSync(temporary);
-    } catch (err) {
-      if (errCode(err) !== "ENOENT") cleanupError = err;
-    }
+  const changed = [];
+  const deleted = [];
+  for (const id of ctx.state.dirtyTaskIds) {
+    const task = ctx.tasks.get(id);
+    if (task) changed.push(task);
+    else deleted.push(id);
   }
-  if (cleanupError) throw cleanupError;
+  try {
+    ctx.state.taskStore.saveMany(changed, deleted);
+  } catch (err) {
+    schedulePersist(ctx, 1000);
+    throw err;
+  }
+  ctx.state.persistDirty = false;
+  ctx.state.dirtyTaskIds.clear();
 }
 
 /**
@@ -7148,10 +7108,21 @@ function flushPersistRecords(ctx) {
  * up to PERSIST_DEBOUNCE_MS. Extracted out of `createTaskManager`'s
  * `persistTask` closure; every factory binding is threaded in via `ctx`.
  * @param {string} taskId
- * @param {{LOCK_FILE: string, TASKS_FILE: string, stateDir: string, tasks: Map<string, Task>, taskEvents: {emitState: (task: Task, previousStatus?: string) => void}, state: {persistDirty: boolean, persistTimer: NodeJS.Timeout|null}}} ctx
+ * @param {{LOCK_FILE: string, TASKS_FILE: string, stateDir: string, tasks: Map<string, Task>, taskEvents: {emitState: (task: Task, previousStatus?: string) => void}, state: ReturnType<typeof initManagerState>}} ctx
  */
 function persistTaskRecord(taskId, ctx) {
   ctx.state.persistDirty = true;
+  ctx.state.dirtyTaskIds.add(taskId);
+  schedulePersist(ctx, PERSIST_DEBOUNCE_MS);
+  const task = ctx.tasks.get(taskId);
+  if (task) ctx.taskEvents.emitState(task);
+}
+
+/**
+ * @param {{TASKS_FILE: string, stateDir: string, tasks: Map<string, Task>, state: ReturnType<typeof initManagerState>}} ctx
+ * @param {number} delay
+ */
+function schedulePersist(ctx, delay) {
   if (ctx.state.persistTimer == null) {
     ctx.state.persistTimer = setTimeout(() => {
       ctx.state.persistTimer = null;
@@ -7169,10 +7140,9 @@ function persistTaskRecord(taskId, ctx) {
         // crash the daemon and orphan every other in-flight task.
         console.error(`taskferry: failed to persist task state: ${errMessage(err)}`);
       }
-    }, PERSIST_DEBOUNCE_MS);
+    }, delay);
+    if (delay !== PERSIST_DEBOUNCE_MS) ctx.state.persistTimer.unref();
   }
-  const task = ctx.tasks.get(taskId);
-  if (task) ctx.taskEvents.emitState(task);
 }
 
 /**

@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { makeManager, fakeChild, baseTask, trackManager, AXI_TASKS_TEST_DIR, mkdtempTracked } from "./tasks.test-helpers.js";
+import { makeManager, fakeChild, baseTask, trackManager, AXI_TASKS_TEST_DIR, mkdtempTracked, readPersisted } from "./tasks.test-helpers.js";
 import { TASKFERRY_OUTPUT_DIR_ENV, ensureTaskOutputDir, listTaskOutputFiles, readTaskOutputFile, resolveTaskOutputDir, resolveOutputDirRoot, resolveInsideDir } from "./output-dir.js";
 import { createTaskManager, sweepOrphanedOutputDirsFor, sweepOrphanedPromptFilesFor } from "./tasks.js";
 import { errCode } from "./errors.js";
@@ -254,10 +254,11 @@ describe("scratch output dir retrieval (taskferry#423)", () => {
     child.emit("exit", 0, null);
     await new Promise((resolve) => setImmediate(resolve));
     mgr.flushPersist();
-    const taskRow = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
-    const idx = taskRow.findIndex((t) => t.id === dispatched.id);
-    taskRow[idx].incomplete = true;
-    fs.writeFileSync(mgr.paths.TASKS_FILE, JSON.stringify(taskRow));
+    assert.equal(
+      readPersisted(mgr).find((t) => t.id === dispatched.id).incomplete,
+      true,
+      "the worker must mark an unfinished run incomplete on the durable record",
+    );
 
     const listing = mgr.output(dispatched.id);
     assert.equal(listing.files[0].path, "wip.txt");

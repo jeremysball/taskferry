@@ -9,7 +9,7 @@ import { parseRequestLine } from "./protocol.js";
 import { createTaskManager, DEFAULT_SUMMARY_MODEL } from "./tasks.js";
 import { createWorkspaceRootResolver, resolveWorkspaceRoot } from "./paths.js";
 import { syncActivitySubscriptions } from "./daemon-server.js";
-import { trackManager, fakeChild, mkdtempTracked } from "./tasks.test-helpers.js";
+import { trackManager, fakeChild, mkdtempTracked, readPersisted } from "./tasks.test-helpers.js";
 import { setOpencodeExecutorOverride } from "./executor.js";
 
 const TASK_ACTIVITY = "task.activity";
@@ -273,7 +273,7 @@ describe("task activity events", () => {
     const source = manager.dispatch({ prompt: "Inspect the daemon", directory: os.tmpdir() });
     await new Promise((resolve) => setImmediate(resolve));
     manager.flushPersist();
-    const persisted = JSON.parse(fs.readFileSync(manager.paths.TASKS_FILE, "utf8"));
+    const persisted = readPersisted(manager);
     const summary = persisted.find((task) => task.summaryOf);
     assert.ok(summary);
     assert.equal(events.some((event) => event.taskId === summary.id), false);

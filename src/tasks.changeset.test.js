@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createTaskManager, DEFAULT_SUMMARY_MODEL, sweepOrphanedOverlaysFor } from "./tasks.js";
-import { trackManager, makeManager, fakeChild, AXI_TASKS_ORPHAN, AXI_TASKS_TEST_DIR, AXI_TASKS_CACHE_DIR, TASKS_STATE_FILE, OVERLAY_DIR_PENDING, DIFF_LINE, SPAWN_BWRAP_TIMEOUT, SOL_MODEL, LUNA_MODEL, baseTask, mkdtempTracked } from "./tasks.test-helpers.js";
+import { trackManager, makeManager, fakeChild, AXI_TASKS_ORPHAN, AXI_TASKS_TEST_DIR, AXI_TASKS_CACHE_DIR, TASKS_STATE_FILE, OVERLAY_DIR_PENDING, DIFF_LINE, SPAWN_BWRAP_TIMEOUT, SOL_MODEL, LUNA_MODEL, baseTask, mkdtempTracked, readPersisted } from "./tasks.test-helpers.js";
 
 const CHECK_GATE_CONFIG = `check = "npm test"\n`;
 const CHECK_GATE_HEAD = "abc123\n";
@@ -129,7 +129,7 @@ describe("changeset extraction at settlement", () => {
     // read directly rather than through mgr.flushPersist(), since calling
     // that would itself perform the synchronous write this test exists to
     // prove already happened.
-    const persisted = JSON.parse(fs.readFileSync(path.join(mgr.paths.STATE_DIR, TASKS_STATE_FILE), "utf8"));
+    const persisted = readPersisted(mgr);
     const persistedOverlayDirs = persisted[0]?.overlayDirs;
 
     assert.ok(persistedOverlayDirs, "overlayDirs must already be persisted to disk before the debounce timer fires, not only after it does");
@@ -994,7 +994,7 @@ describe("sweepOrphanedOverlays()", () => {
     assert.equal(fs.existsSync(overlayRoot), false);
     assert.equal("overlayDirs" in mgr.status(task.id), false);
     mgr.flushPersist();
-    const persisted = JSON.parse(fs.readFileSync(tasksFile, "utf8"));
+    const persisted = readPersisted(mgr);
     assert.equal(persisted[0].overlayDirs, null);
   });
 

@@ -20,6 +20,16 @@ import { EventEmitter } from "node:events";
 import { after } from "node:test";
 import { createTaskManager, DEFAULT_SUMMARY_MODEL, parseEnvDenylist } from "./tasks.js";
 import { setOpencodeExecutorOverride } from "./executor.js";
+import { openTaskStore } from "./task-store.js";
+
+export function readDurableTasks(stateDir) {
+  const store = openTaskStore(stateDir);
+  try {
+    return JSON.parse(JSON.stringify(store.load()));
+  } finally {
+    store.close();
+  }
+}
 
 // `npm test` sets this too. Setting it here as well keeps a single test file
 // deterministic when run directly with `node --test`: the gate defaults on at
@@ -524,9 +534,21 @@ export function makeManager(options = {}) {
  *   disk
  */
 export function readPersistedTask(mgr, taskId) {
+  return readPersisted(mgr).find((t) => t.id === taskId);
+}
+
+/**
+ * Read every durable task record from the manager's SQLite store. The
+ * manager's pending write is flushed first, so the records read back are the
+ * ones the daemon would have persisted, not a stale snapshot. Use this
+ * instead of reading `mgr.paths.TASKS_FILE`: that JSON file is only the
+ * legacy migration source and is no longer written after boot.
+ * @param {{flushPersist: () => void, paths: {STATE_DIR: string}}} mgr
+ * @returns {any[]}
+ */
+export function readPersisted(mgr) {
   mgr.flushPersist();
-  const tasks = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
-  return tasks.find((t) => t.id === taskId);
+  return readDurableTasks(mgr.paths.STATE_DIR);
 }
 
 /**

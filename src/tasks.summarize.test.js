@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createTaskManager } from "./tasks.js";
-import { trackManager, makeManager, fakeChild, baseTask, INVESTIGATED_TEXT, SOURCE_LOG, LUNA_MODEL, MINIMAX_MODEL, READING_CONFIG, CONTINUE_FLAG, SRCA_LOG, SRCB_LOG, DID_A, DID_B, mkdtempTracked, makeFakeExecutor, waitForCaptured } from "./tasks.test-helpers.js";
+import { trackManager, makeManager, fakeChild, baseTask, INVESTIGATED_TEXT, SOURCE_LOG, LUNA_MODEL, MINIMAX_MODEL, READING_CONFIG, CONTINUE_FLAG, SRCA_LOG, SRCB_LOG, DID_A, DID_B, mkdtempTracked, makeFakeExecutor, waitForCaptured, readPersisted } from "./tasks.test-helpers.js";
 
 const FRESH_RETRY_SESSION_ID = "ses_fresh_retry";
 const FRESH_RETRY_OUTPUT = "fresh retry output";
@@ -256,7 +256,7 @@ import { DEFAULT_SUMMARY_MODEL } from "./tasks.js";
 // fakeChild handle so the caller can keep emitting further exits.
 async function settleSummaryChildWithSessionId(mgr, summaryTaskId, sessionId, finalText = "current state") {
   mgr.flushPersist();
-  const persisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+  const persisted = readPersisted(mgr);
   const summary = persisted.find((task) => task.id === summaryTaskId);
   if (!summary) throw new Error(`no summary task ${summaryTaskId} persisted`);
   fs.writeFileSync(
@@ -308,7 +308,7 @@ describe("summarize(): multi-call session continuity", () => {
 
     const started = await mgr.summarize("source", { maxWords: 150 });
     mgr.flushPersist();
-    const persisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const persisted = readPersisted(mgr);
     const summary = persisted.find((task) => task.id === started.summaryTask.id);
     fs.writeFileSync(
       summary.logPath,
@@ -360,7 +360,7 @@ describe("summarize(): multi-call session continuity", () => {
 
     // Read the source task's persisted logPath and append new content so the
     // next summarize call sees a real delta.
-    const persistedTasks = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const persistedTasks = readPersisted(mgr);
     const source = persistedTasks.find((t) => t.id === "source");
     fs.appendFileSync(source.logPath, JSON.stringify({ type: "text", part: { messageID: "m2", text: "New step completed" } }) + "\n");
 
@@ -445,7 +445,7 @@ describe("summarize(): continue-fail-so-fresh retry", () => {
     mgr.activityCache.setLastSummarizedWatermark("source", initialSize);
 
     // Grow the source log so a delta exists for the next turn.
-    const sourceTaskPersisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8")).find((t) => t.id === "source");
+    const sourceTaskPersisted = readPersisted(mgr).find((t) => t.id === "source");
     const appendedLine = JSON.stringify({ type: "text", part: { messageID: "m2", text: "More work done" } }) + "\n";
     fs.appendFileSync(sourceTaskPersisted.logPath, appendedLine);
 
@@ -484,7 +484,7 @@ describe("summarize(): continue-fail-so-fresh retry", () => {
     // Drop a usable final message + sessionID into the retry's log so the
     // retry's session id survives into the cache for the next call.
     mgr.flushPersist();
-    const persisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const persisted = readPersisted(mgr);
     const retries = persisted.filter((t) => t.summaryOf && t.summaryOf.sourceTaskId === "source");
     assert.equal(retries.length, 2, "expected two summary tasks to have been queued");
     fs.writeFileSync(
@@ -527,7 +527,7 @@ describe("summarize(): exit handler persistence and concurrency reserve", () => 
     // tasks.json. The activity-cache side effects (next-turn --session lookup)
     // are exercised end-to-end by the second-call test above.
     mgr.flushPersist();
-    const persisted = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const persisted = readPersisted(mgr);
     const summary = persisted.find((task) => task.id === started.summaryTask.id);
     assert.equal(summary.status, "done");
     assert.equal(summary.sessionId, "ses_real");
@@ -550,7 +550,7 @@ describe("summarize(): exit handler persistence and concurrency reserve", () => 
         return child;
       },
     });
-    const fixtures = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const fixtures = readPersisted(mgr);
     const source1 = fixtures.find((t) => t.id === "source1");
     const source2 = fixtures.find((t) => t.id === "source2");
 
@@ -562,7 +562,7 @@ describe("summarize(): exit handler persistence and concurrency reserve", () => 
       const refresh1P = mgr.activityCache.refresh(source1, { force: true, includeSummary: true });
       while (children.length < 1) await new Promise((resolve) => setImmediate(resolve));
       mgr.flushPersist();
-      const summary1Id = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"))
+      const summary1Id = readPersisted(mgr)
         .find((t) => t.summaryOf && t.summaryOf.sourceTaskId === "source1").id;
 
       // source2's refresh starts while the reserve is full. Before this fix,
@@ -582,7 +582,7 @@ describe("summarize(): exit handler persistence and concurrency reserve", () => 
       while (children.length < 2) await new Promise((resolve) => setImmediate(resolve));
 
       mgr.flushPersist();
-      const summary2Id = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"))
+      const summary2Id = readPersisted(mgr)
         .find((t) => t.summaryOf && t.summaryOf.sourceTaskId === "source2").id;
       await settleSummaryChildWithSessionId(mgr, summary2Id, "ses_source2", "source two summary");
       children[1].emit("exit", 0, null);

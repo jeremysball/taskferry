@@ -6,7 +6,7 @@ import path from "node:path";
 import { createTaskManager } from "./tasks.js";
 import { hashFingerprint, VARIANTS_CACHE_SCHEMA } from "./variants-cache.js";
 import { ensureOpencodeCliMajor, resetOpencodeCliProbe } from "./opencode-version.js";
-import { trackManager, makeManager, fakeChild, LUNA_MODEL, MIMIMAX_MODEL, MINIMAX_MODEL, SOL_MODEL, SPAWN_OPENCODE_ENOENT, preserveEnvVars, mkdtempTracked, AXI_TASKS_TEST_DIR, AXI_TASKS_CACHE_DIR, AXI_TASKS_OVERLAY_DIR, makeFakeExecutor, pinOpencodeCliMajor } from "./tasks.test-helpers.js";
+import { trackManager, makeManager, fakeChild, LUNA_MODEL, MIMIMAX_MODEL, MINIMAX_MODEL, SOL_MODEL, SPAWN_OPENCODE_ENOENT, preserveEnvVars, mkdtempTracked, AXI_TASKS_TEST_DIR, AXI_TASKS_CACHE_DIR, AXI_TASKS_OVERLAY_DIR, makeFakeExecutor, pinOpencodeCliMajor, readPersisted } from "./tasks.test-helpers.js";
 
 // The literal suffix appended to every dispatch prompt by outputDirPromptBlock.
 // Tests assert on it directly to verify the prompt was augmented; one constant
@@ -169,7 +169,7 @@ describe("dispatch() lifecycle, driven through an injected spawnFn (no real open
     assert.equal(dispatched.directory, realDirectory);
     assert.ok(events.every((event) => event.directory === realDirectory));
     mgr.flushPersist();
-    const onDisk = JSON.parse(fs.readFileSync(mgr.paths.TASKS_FILE, "utf8"));
+    const onDisk = readPersisted(mgr);
     assert.equal(onDisk.find((task) => task.id === dispatched.id).directory, realDirectory);
   });
 });

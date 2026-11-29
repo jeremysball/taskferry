@@ -52,7 +52,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
     "@toon-format/toon": "^2.3.0",
@@ -74,5 +74,8 @@
         "typescript": "6.0.3"
       }
     }
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "13.2.0"
   }
 }

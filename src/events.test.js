@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createTaskEvents } from "./events.js";
-import { fakeChild, makeManager as makeManagerBase } from "./tasks.test-helpers.js";
+import { fakeChild, makeManager as makeManagerBase, readPersisted } from "./tasks.test-helpers.js";
 
 function makeManager({ tasks = [], spawnFn, killFn, onEvent, maxConcurrentTasks = 4 } = {}) {
   return makeManagerBase({
@@ -170,7 +170,7 @@ describe("task lifecycle events", () => {
 
     assert.deepEqual(events, []);
     manager.flushPersist();
-    const onDisk = JSON.parse(fs.readFileSync(manager.paths.TASKS_FILE, "utf8"));
+    const onDisk = readPersisted(manager);
     assert.equal(onDisk.find((entry) => entry.id === task.id).internal, true);
   });
 
